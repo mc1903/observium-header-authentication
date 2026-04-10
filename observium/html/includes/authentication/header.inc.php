@@ -1,6 +1,12 @@
 <?php
 
 /**
+ * Added login logging to authlog
+ * Martin Cooper (@mc1903)
+ * 10-04-2026
+ */
+
+/**
  * Observium header based authentication to use with nginx and oauth2-proxy
  *
  * Inspired by remote.inc.php
@@ -191,4 +197,69 @@ function header_auth_user_list()
 {
   $userlist = array();
   return $userlist;
+}
+
+/**
+ * Custom login logging for header authentication using OAuth2-Proxy session cookie
+ *
+ * Extends default Observium behaviour to provide session-aware login tracking.
+ *
+ * Each successful authentication is logged once per unique OAuth2 session,
+ * identified by a hashed cookie suffix appended to the "Logged In" result.
+ * (e.g. "Logged In (e82954)").
+ *
+ * Martin Cooper (@mc1903)
+ * 10-04-2026
+ */
+if (!is_cli() && isset($_SESSION['username'])) {
+
+  $username = $_SESSION['username'];
+  $ua = $_SERVER['HTTP_USER_AGENT'] ?? '';
+
+  // Real IP Handling
+  $proxy_ip = $_SERVER['REMOTE_ADDR'] ?? '';
+
+  $xff = $_SERVER['HTTP_X_FORWARDED_FOR'] ?? '';
+  if ($xff) {
+    $real_ip = trim(explode(',', $xff)[0]);
+  } else {
+    $real_ip = $proxy_ip;
+  }
+
+  // Match Observium format: real (proxy)
+  $ip = ($real_ip !== $proxy_ip)
+    ? $real_ip . " (" . $proxy_ip . ")"
+    : $real_ip;
+
+  // OAuth2-Proxy session cookie
+  $cookie = $_COOKIE['_oauth2_proxy'] ?? null;
+
+  if (!$cookie) {
+    return;
+  }
+
+  // Generate short session identifier
+  $session_hash = hash('sha256', $cookie);
+  $session_short = substr($session_hash, -6);
+
+  $current_result = "Logged In ($session_short)";
+
+  // Get last login event
+  $last = dbFetchRow(
+    "SELECT result FROM authlog WHERE user = ? AND result LIKE 'Logged In%' ORDER BY datetime DESC LIMIT 1",
+    [$username]
+  );
+
+  // If same session → skip
+  if ($last && $last['result'] === $current_result) {
+    return;
+  }
+
+  // Insert login details to authlog
+  dbInsert([
+    'user'       => $username,
+    'address'    => $ip,
+    'user_agent' => $ua,
+    'result'     => $current_result
+  ], 'authlog');
 }
